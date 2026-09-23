@@ -22,22 +22,89 @@ Instrument notes for anyone reading pre/post data:
 Why: 58 emails / 21 threads in window 1; 39 of 277 digest rows (14%) were repeats of a thread already shown; 18 of 21 threads drew inconsistent classifications across their own messages. 14 of 58 read across 5 threads — repetition is the problem, not the sender, so no auto-delete.
 Kill: thread-delete clicks stay near zero while per-thread rows keep getting individually deleted, or read-rate on collapsed rows drops materially below window 1's per-message read rate.
 Shipped: 2026-08-19, 1537190.
-Verdict: —
+Verdict: **NO EXPOSURE — untested.** `notifications@github.com` sent 0 emails in window 2 (last was 2026-08-12, six days before the deploy; the account received add/removed-email notices on 2026-08-13, so the firehose was most likely re-pointed by hand). 0 of 254 `digest_included` events carry `thread_size`. Separately, `GITHUB_SENDER` is pinned to `notifications@github.com` while the address still arriving is `noreply@github.com` (1 email, a security notice). Carry to window 3; if volume stays at 0, retire the rule rather than maintain it.
 
 **Essay senders promote to inbox on a rescue-history allowlist (stratechery, 70s-sci-fi-art, theleverage, readwise).**
 Why: all 28 article/link_collection emails in window 1 were classified low-priority; 13 of 16 digest actions on them were rescues; the four allowlisted senders account for 14 of 18 rescues. Allowlist, not content_format: the format signal over-fired on 12 essays nobody touched. Promoted emails keep their digest row ("already in your inbox") so the delete/demote channel survives — the load-bearing Phase-1 rule.
 Kill: deletes on promoted digest rows for a sender reach ~50% over a window with n≥5 → demote that sender. Watch the corollary pathology: each promotion shrinks the control population; do not promote a new sender in the same window one was promoted.
 Shipped: 2026-08-19, 1537190.
-Verdict: —
+Verdict: **WORKED (moderate confidence).** 27 promoted emails across the 4 senders; all 27 kept a digest row marked "[already in your inbox]" — Phase 1 held, verified in the stored digest text and in 27 `promoted:true` events. Read 21/27 = 78% against 40% for low-priority overall. Deletes on promoted digest rows: **0** (demote threshold ~50%). Pathology check negative: rescues on the non-allowlisted article population rose 3 -> 6, so the control signal did not collapse; the fall in total rescues (17 -> 6 distinct emails) is entirely the allowlisted senders leaving the pool, exactly as Phase 1 predicted. Per-sender n reaches 8 only for stratechery (10) and theleverage (8).
 
 **One-time codes bypass the digest and auto-trash after 2h (unread-and-in-inbox only).**
 Why: 12 OTP emails in window 1, all classified important, digested a median 11.3h after arrival — long expired; 4 explicitly deleted from digests, 8 of 16 never opened. OTP rule takes precedence over sender promotion (70s-sci-fi-art sends both essays and codes). Auto-trash skips anything read or filed (marked `otp-kept`) so false positives are never destroyed unseen-by-choice.
 Kill: any `otp-expired` row whose subject was not actually a one-time code (audit each window), or `otp-kept` rate above ~30% (means detection is catching mail people read).
 Shipped: 2026-08-19, 1537190.
-Verdict: —
+Verdict: **DELIVERY ARM WORKED; DESTRUCTIVE ARM NEVER RAN.** 8 detected, 8/8 genuine one-time codes (100% precision, 0 false positives), **0 reached a digest** (target 0). But 0 `otp-expired` — auto-trash has never executed, so its risk is untested, not retired. All 8 are `otp-kept` because the user read or filed each code before the 2h TTL (the Ocado code was seen within 48s of arrival). The recorded kill criterion (`otp-kept` above ~30%) is breached but **mis-specified**: it counts prompt consumption of a code as failure. The real gap is recall — at least 4 genuine codes were missed and digested ("Your one-time passcode 13833680", "Your Dia Code", "Here's your Reddit login link", "please verify your new device"), because `\bcode\b` cannot match inside "passcode" and some codes carry no "code" token. `70s-sci-fi-art@ghost.io` sent 5 essays and 0 codes, so the precedence interaction remains untested.
 
 **Un-flagging as a rejection signal — NOT ACTED ON.**
 Why: all 11 user flag events in window 1 were removals, but FasterMail set 48 flags (every `important`), so the real clear-rate is 23% and 37 flags stood. Clearing a quarter of a to-do marker is what using one looks like.
 Kill: per-sender clear rate stays under ~40% for senders with n≥8 across two more windows → drop the idea.
 Shipped: not shipped (hypothesis only).
-Verdict: revisit window 4.
+Verdict: **NOT EVALUABLE — criterion unreachable.** FasterMail set 39 flags, the user cleared 5 = 13% (window 1: 23%). The highest per-sender flag count is 5 (`noreply@booking.com`); **zero senders reach n>=8**, and at ~13 emails/day spread over 30 flagged senders none will in a fortnight. Restate at corpus level across four windows or drop the criterion. Corpus-level clear rate is falling (23% -> 13%), which weakens the rejection reading further. Revisit window 4.
+
+---
+
+**Window 2 analysed: 2026-08-19T15:26Z → 2026-09-07T08:13Z (18.7 days), commit 1537190.**
+Scope note: the window starts at the **deploy**, not the ship date — the first `config_hash` row is
+2026-08-19T15:26:39Z and the day's 09:00 digest ran on pre-fix code. 252 triaged emails (+36 `skipped`),
+1,293 events (524 user-sourced), 36 digests, 111 senders. Volume is **13.5 emails/day against window 1's
+21.1** — a third lower, in a late-August lull, so every cross-window comparison here is under-powered.
+Instrument verdict: **trustworthy for what it measures, with two newly-found biases (H5, H6) that also
+affect the window-1 baselines and require restating them.** All seven Phase-0 fixes are present in code;
+0.2 landed a column but not a distinction, and 0.4/0.5 are code-correct but unexercised (0 corrections
+in the window, so the config hash never had to move and `base_classification` never had to be written).
+
+**The event log undercounts reads by ~27%; `email_state.seen` is the truer read signal.**
+Why: 144 of 252 window-2 emails carry `seen=1` in the watcher's mailbox snapshot but only 105 produced a
+user `seen` event — 39 missed. The watcher is a diff log: mail read inside the 60s poll is already
+`seen` at first snapshot, so no transition is recorded. The bias is strongest exactly where triage works
+best (`important`: 60% event-based vs 90% snapshot-based). This retro-corrects window 1's headline
+finding — `fyi` was reported as the least-read category at 16%; snapshot-based it is 38%, statistically
+indistinguishable from `low-priority`'s 41%. **`fyi` is not a dumping ground**: all 35 window-2 rows carry
+distinct, specific `reasoning` text and the population is coherent (calendar confirmations, order
+confirmations, policy updates). Kill: if a window shows snapshot and event read counts within 5%, drop
+the correction.
+Shipped: not shipped (measurement change only).
+Verdict: —
+
+**Digest action links are requested 3–4× per user intent.**
+Why: 213 raw `digest_click` events in window 2 collapse to 117 distinct intents at a 60s dedupe — 45%
+inflation. 19 clusters are 3–4 identical `delete`/`cleanup` hits within 3–5s, some 0.1s apart, which is
+not a human. Window 1 has the same pathology at 25% (193 raw → 144). The ledger recorded "no
+scanner/prefetcher sits in this personal Fastmail path" as an accepted risk; the data contradicts it.
+Every click figure in the window-1 report is inflated, including the 193 total and the delete/cleanup
+splits. Kill: instrument the endpoint for one window; if it logs one request per user click, the
+inflation is client-side rendering and the dedupe can be dropped.
+Shipped: not shipped (hypothesis only).
+Verdict: —
+
+**`open-link` is unmeasurable, not unpopular.**
+Why: 0 `open-link` events across two windows, 35 `link_collection` digest rows and 261 deduped clicks —
+while `open-thread` fired 32 (w1) and 30 (w2) from the same renderer, so tracking works. But only the
+**plain-text** digest body is persisted in `digests.summary`, and that rendering contains neither
+`open-link` nor `open-thread` URLs. Nobody can tell whether links render in the delivered HTML, so the
+zero is uninterpretable. Kill: persist the sent HTML for one window; if links are present and still draw
+0 clicks over ≥20 `link_collection` rows, call it a real preference and retire the signal.
+Shipped: not shipped (hypothesis only).
+Verdict: —
+
+**OTP recall, not precision, is the binding constraint.**
+Why: precision is 8/8 with zero false positives, but at least 4 genuine codes were missed and digested —
+"Your one-time passcode 13833680" (Virgin Atlantic), "Your Dia Code", "Here's your Reddit login link",
+"Noam, please verify your new device" (LinkedIn). `\bcode\b` cannot match inside "passcode", and login
+links carry no code token at all. Detected recall is therefore ~8 of ≥12. Kill: broaden to
+`passcode|login link|verify your (new )?device`; if any window then produces an `otp-expired` on a
+non-code, revert immediately — precision is worth more than recall on a rule that destroys mail.
+Shipped: not shipped (hypothesis only).
+Verdict: —
+
+**betaworks and myplaceportal as promotion candidates — NOT ACTED ON.**
+Why: window-2 rescues on the non-allowlisted population are `info@betaworks.com` 2, `no-reply@myplaceportal.uk` 2,
+Sinofsky's hardcoresoftware 1, `piratewires@substack.com` 1. betaworks was one of window 1's "12 unclicked
+article senders" and has now drawn 2 rescues from 2 emails — a reversal, but n=2. No sender clears the n≥8
+bar, and ~23 sender-level tests per window at α=0.05 buys roughly one false confirmation per window.
+Promoting on n=2 is exactly the ratchet the loop is supposed to resist. Kill: promote only when a sender
+reaches n≥8 with a rescue rate ≥50% within a single window; drop the candidate if it goes two windows
+without reaching n≥8.
+Shipped: not shipped (deliberately held).
+Verdict: —
