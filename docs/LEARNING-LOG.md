@@ -108,3 +108,55 @@ reaches n≥8 with a rescue rate ≥50% within a single window; drop the candida
 without reaching n≥8.
 Shipped: not shipped (deliberately held).
 Verdict: —
+
+---
+
+**Batch shipped: 2026-09-23, commit 39902907bc5c8c452e25e1c7e561ee6e4c7e2a7d** — window 4 starts at deploy.
+Window 3 (2026-09-07T08:13Z → deploy) was never formally extracted: the one-off scheduled job was not
+re-armed after window 2. A spot check on 2026-09-23 (234 emails, 104 senders, 1 config hash, 0
+corrections) is folded into the verdicts below; a recurring fortnightly extraction now replaces the
+hand-scheduled one-offs.
+Instrument notes for anyone reading pre/post data:
+- `digest_click` is **deduped at write time** (first request per action+email per 60s, in-process) and
+  carries `detail.ua`. Pre-batch click counts need the 60s dedupe applied by hand (w2: 213 → 117; w3 spot
+  check 114 → ~68); post-batch counts must NOT be deduped again. Thread-scope clicks no longer exist.
+- User `seen` events with `detail.first_observation=true` are reads the old diff log could not see (mail
+  already `$seen` at first snapshot). Post-batch, event-based and snapshot-based read rates should
+  converge; pre-batch, use `email_state.seen` as the read signal.
+- `digests.html` holds the sent HTML body and `digests.message_id` the digest's own Message-ID, from this
+  commit on. Earlier digests have neither.
+- OTP detection broadened (passcode, login/sign-in/magic links, "verify your new device"). Replay over all
+  6,588 stored subjects: 0 false positives, 0 lost detections. Expect `otp-*` counts to roughly double —
+  that is recall, not a volume change.
+- GitHub thread collapsing removed. `notifications@github.com` is now ordinary mail; no `thread_size`.
+- Cleanup bug fixed: "I'm Done" left the digest email in the inbox whenever delivery lagged >60s (08:00
+  digests routinely land ~08:09). Repeat `cleanup` clicks hours apart on one digest (534, 544, 548) were
+  the user retrying — read them as a bug symptom, not engagement.
+
+**Verdicts carried from window 3 spot check (2026-09-23):**
+- GitHub collapse: **RETIRED** — 0 emails in windows 2 and 3; kill criterion met.
+- Essay promotion: **HOLDING** — 22 promoted, 20 read, 0 deletes. Stratechery n=11. Keep monitoring;
+  the delete channel is its own failure detector.
+- OTP: delivery arm holding (2 detected, 0 digested); LinkedIn "verify your new device" missed a second
+  time → shipped the recall fix. `otp-expired` still **never executed** in 5 weeks — destructive arm
+  untested, keep auditing every window.
+- Click inflation: **CONFIRMED** a second window (~40%) → shipped server-side dedupe. Kill: if `detail.ua`
+  shows one human UA per click and suppressions stay near zero, the duplicates were client-side and the
+  dedupe can go.
+- Event-log read undercount: **CONFIRMED** a second window (low-priority 43 events vs 58 snapshot-seen)
+  → shipped first-observation `seen`. Kill: drop it if first-observation reads stay under 5% of reads.
+- `open-link`: still 0 → shipped HTML persistence; evaluate once ≥20 `link_collection` rows exist.
+- `fyi` read rate: **REOPENED** — snapshot-based 6/37 = 16% in the spot check, back at window 1's level
+  against window 2's 38%. Window 2's "not a dumping ground" verdict is fragile; re-test in window 4.
+
+**Restated: flag clear-rate as a rejection signal (replaces the per-sender criterion).**
+Why: the per-sender n≥8 bar is unreachable — no sender exceeded 5 flags in window 2. Corpus clear rate fell 23% → 13%.
+Kill: pooled across windows 1–4, if corpus clear rate stays under 25% and no single sender has ≥4 clears, drop the idea.
+Shipped: not shipped (hypothesis only).
+Verdict: revisit window 4.
+
+**Restated: promotion candidates accrue across windows (replaces "n≥8 within a single window").**
+Why: at ~13 emails/day no non-allowlisted sender reaches n≥8 in a fortnight. Cumulative so far: `notboring@substack.com` 2 rescues / 4 (w3; w1 listed it as unclicked), `info@betaworks.com` ~3 / 4 across w2–w3.
+Kill: promote when a sender reaches n≥8 **cumulative** with rescue rate ≥50% and at least one rescue in two different windows; still at most one promotion per window (ratchet guard). Drop a candidate after four windows without reaching n≥8.
+Shipped: not shipped (deliberately held).
+Verdict: —
