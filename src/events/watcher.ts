@@ -179,6 +179,17 @@ export class ActivityWatcher {
 
       if (previous && !createdSet.has(email.id)) {
         await this.emitDiffEvents(previous, current);
+      } else if (current.seen && !this.isOwnMail(current)) {
+        // Read within one poll of arrival: already $seen at first sight, so no
+        // transition exists to diff. Window 2 lost ~27% of reads this way,
+        // concentrated where triage works best. Flagged so analysis can tell
+        // these apart from observed transitions.
+        await this.store.recordEvent({
+          emailId: current.id,
+          type: "seen",
+          source: this.selfActions.wasRecentlyTouched(current.id) ? "fastermail" : "user",
+          detail: { first_observation: true },
+        });
       }
       // No previous snapshot: first observation becomes the baseline.
       await this.store.upsertEmailStateSnapshot(current);
@@ -289,6 +300,14 @@ export class ActivityWatcher {
     this.mailboxNames = new Map(
       mailboxes.map((m) => [m.id, m.role ?? m.name])
     );
+  }
+
+  /** Sent copies and drafts arrive already $seen — not a read. */
+  private isOwnMail(snapshot: EmailStateSnapshot): boolean {
+    return snapshot.mailboxIds.some((id) => {
+      const role = this.mailboxNames.get(id);
+      return role === "sent" || role === "drafts";
+    });
   }
 
   /**

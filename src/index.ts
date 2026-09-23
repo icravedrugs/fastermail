@@ -17,7 +17,6 @@ import { DigestScheduler } from "./digest/index.js";
 import { runCleanup } from "./cleanup/index.js";
 import { ActivityWatcher, SelfActionRegistry } from "./events/index.js";
 import { verifyActionToken } from "./signing.js";
-import { GITHUB_SENDER } from "./triage/pretriage.js";
 
 // Shown when an action link fails signature verification. The common cause is
 // a digest sent before 2026-08-19, when links were unsigned.
@@ -36,6 +35,27 @@ function legacyLinkPage(): string {
     </body>
     </html>
   `;
+}
+
+// Digest links arrive 3–4× per user intent (window 2: 213 raw → 117 distinct
+// at a 60s dedupe; some repeats 0.1s apart — not a human). Record the first
+// request per (email, action, digest) per minute; the action itself still
+// runs on every request since moves are idempotent. In-process, so it holds
+// against same-instant bursts that a DB check would race.
+const CLICK_DEDUPE_MS = 60_000;
+const recentClicks = new Map<string, number>();
+
+function isDuplicateClick(key: string): boolean {
+  const now = Date.now();
+  for (const [k, t] of recentClicks) {
+    if (now - t > CLICK_DEDUPE_MS) recentClicks.delete(k);
+  }
+  if (recentClicks.has(key)) {
+    console.log(`Suppressed duplicate digest click: ${key}`);
+    return true;
+  }
+  recentClicks.set(key, now);
+  return false;
 }
 
 function validateSettings(): void {
@@ -199,12 +219,16 @@ async function main(): Promise<void> {
         // Record the cleanup click as a digest-level engagement event
         try {
           const digest = await store.getDigestByToken(token);
-          if (digest) {
+          if (digest && !isDuplicateClick(`cleanup:${digest.id}`)) {
             await store.recordEvent({
               emailId: null,
               type: "digest_click",
               source: "user",
-              detail: { action: "cleanup", digest_id: digest.id },
+              detail: {
+                action: "cleanup",
+                digest_id: digest.id,
+                ua: req.headers["user-agent"] ?? null,
+              },
             });
           }
         } catch (err) {
@@ -276,7 +300,6 @@ async function main(): Promise<void> {
     } else if (url.pathname === "/email-action" && req.method === "GET") {
       const emailId = url.searchParams.get("id");
       const op = url.searchParams.get("op");
-      const scope = url.searchParams.get("scope") === "thread" ? "thread" : "";
       const token = url.searchParams.get("t");
 
       if (!emailId || !op || (op !== "delete" && op !== "inbox")) {
@@ -294,44 +317,23 @@ async function main(): Promise<void> {
         return;
       }
 
-      if (!verifyActionToken(["email-action", emailId, op, scope], token)) {
+      if (!verifyActionToken(["email-action", emailId, op, ""], token)) {
         res.writeHead(403, { "Content-Type": "text/html" });
         res.end(legacyLinkPage());
         return;
       }
 
       try {
-        // scope=thread moves the GitHub notifications the collapsed digest
-        // row actually represented: same thread, same sender, same digest.
-        // Never a human reply that threaded in, never messages from other
-        // digests — only what the row's "(N messages)" advertised.
-        let ids = [emailId];
-        if (scope === "thread") {
-          const clicked = await store.getProcessedEmail(emailId);
-          if (clicked?.threadId) {
-            const threadEmails = await store.getProcessedEmailsByThreadId(clicked.threadId);
-            const represented = threadEmails.filter(
-              (e) =>
-                e.fromEmail.toLowerCase() === GITHUB_SENDER &&
-                e.digestId === clicked.digestId
-            );
-            if (represented.length > 0) {
-              ids = represented.map((e) => e.id);
-            }
-          }
-        }
-
         // Record the click before any JMAP call: the click is the user's
         // verdict and stays valid even if the move below fails
-        await store.recordEvent({
-          emailId,
-          type: "digest_click",
-          source: "user",
-          detail: {
-            action: op,
-            ...(scope === "thread" ? { scope, thread_size: ids.length } : {}),
-          },
-        });
+        if (!isDuplicateClick(`${op}:${emailId}`)) {
+          await store.recordEvent({
+            emailId,
+            type: "digest_click",
+            source: "user",
+            detail: { action: op, ua: req.headers["user-agent"] ?? null },
+          });
+        }
 
         const role = op === "delete" ? "trash" : "inbox";
         const mailbox = await jmap.findMailboxByRole(role);
@@ -339,15 +341,7 @@ async function main(): Promise<void> {
           throw new Error(`${role} mailbox not found`);
         }
 
-        if (scope === "thread") {
-          const updates: Record<string, Record<string, unknown>> = {};
-          for (const id of ids) {
-            updates[id] = { mailboxIds: { [mailbox.id]: true } };
-          }
-          await jmap.batchUpdateEmails(updates);
-        } else {
-          await jmap.moveEmail(emailId, mailbox.id);
-        }
+        await jmap.moveEmail(emailId, mailbox.id);
 
         const label = op === "delete" ? "Deleted" : "Moved to Inbox";
         res.writeHead(200, { "Content-Type": "text/html" });
@@ -403,12 +397,14 @@ async function main(): Promise<void> {
       }
 
       try {
-        await store.recordEvent({
-          emailId,
-          type: "digest_click",
-          source: "user",
-          detail: { action, url: target },
-        });
+        if (!isDuplicateClick(`${action}:${emailId}:${target}`)) {
+          await store.recordEvent({
+            emailId,
+            type: "digest_click",
+            source: "user",
+            detail: { action, url: target, ua: req.headers["user-agent"] ?? null },
+          });
+        }
       } catch (err) {
         console.error("Failed to record digest click event:", err);
       }

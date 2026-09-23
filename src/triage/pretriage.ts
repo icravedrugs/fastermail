@@ -18,9 +18,6 @@ export const PROMOTED_SENDERS = new Set([
   "hello@readwise.io",
 ]);
 
-/** Sender whose threads are classified once and collapsed in digests. */
-export const GITHUB_SENDER = "notifications@github.com";
-
 export interface OtpDetection {
   code: string | null;
 }
@@ -28,7 +25,8 @@ export interface OtpDetection {
 // Subject patterns for one-time codes, built from the window-1 corpus:
 // "Your SafeKey Verification Code", "AAYGQN is your verification code"
 // (Booking.com), "Your SIXT code: 515287", "Your one-time Ocado code",
-// "Sign in to 70s Sci-Fi Art with code 067188".
+// "Sign in to 70s Sci-Fi Art with code 067188"; window 2 added
+// "Your one-time passcode 13833680" ("passcode" never matched \bcode\b).
 // Precision matters more than recall here: a false positive is auto-trashed
 // mail. The qualifier must sit within 30 chars of "code" (kills "Verify your
 // email to get your discount code"), and the literal form requires digits
@@ -36,8 +34,14 @@ export interface OtpDetection {
 // processed_emails with action_taken='otp-*', so precision is auditable in
 // each analysis window.
 const OTP_QUALIFIER =
-  /\b(verification|verify|one[- ]?time|sign[- ]?in|log[- ]?in|2fa|authentication|passcode|otp)\b[\w\s.,'-]{0,30}\bcode\b/i;
-const OTP_CODE_LITERAL = /\bcode:?\s*\d{4,8}\b/i;
+  /\b(verification|verify|one[- ]?time|sign[- ]?in|log[- ]?in|2fa|authentication|passcode|otp)\b[\w\s.,'-]{0,30}\b(pass)?code\b/i;
+const OTP_CODE_LITERAL = /\b(pass)?code:?\s*\d{4,8}\b/i;
+// Window-2 misses with no "code" token: "Here's your Reddit login link",
+// "Noam, please verify your new device" (LinkedIn, missed in windows 2 and 3).
+// Deliberately narrow — "Login from a new device" (PayPal) is a security
+// alert the user should see, and must not match.
+const OTP_AUTH_LINK =
+  /\byour\s+(\w+\s+)?(log[- ]?in|sign[- ]?in|magic)\s+link\b|\bverify\s+your\s+new\s+device\b/i;
 
 /**
  * Detect one-time-code emails from the subject line alone. Returns null for
@@ -48,7 +52,11 @@ const OTP_CODE_LITERAL = /\bcode:?\s*\d{4,8}\b/i;
  */
 export function detectOtp(email: Email): OtpDetection | null {
   const subject = email.subject ?? "";
-  if (!OTP_QUALIFIER.test(subject) && !OTP_CODE_LITERAL.test(subject)) {
+  if (
+    !OTP_QUALIFIER.test(subject) &&
+    !OTP_CODE_LITERAL.test(subject) &&
+    !OTP_AUTH_LINK.test(subject)
+  ) {
     return null;
   }
 

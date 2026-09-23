@@ -4,13 +4,12 @@ import type { ProfileManager } from "../sender/index.js";
 import {
   EmailClassifier,
   type Classification,
-  type ClassificationResult,
   type ClassifierConfig,
   type ContentFormat,
 } from "./classifier.js";
 import { LabelManager } from "./labels.js";
 import { buildConfigFromStore, computeConfigHash } from "./rules.js";
-import { detectOtp, PROMOTED_SENDERS, GITHUB_SENDER, OTP_TTL_MS } from "./pretriage.js";
+import { detectOtp, PROMOTED_SENDERS, OTP_TTL_MS } from "./pretriage.js";
 import { CorrectionProcessor } from "./corrections.js";
 
 export interface TriageEngineConfig {
@@ -237,9 +236,8 @@ export class TriageEngine {
     // Deterministic pre-triage: one-time codes bypass everything. They stay
     // in the inbox untouched (no label, no flag, no digest) and are trashed
     // by expireOtps() once stale. Must run before sender promotion — some
-    // promoted senders also send sign-in codes (see pretriage.ts). GitHub is
-    // exempt: PR subjects like "Verify code signing" are never OTPs.
-    const otp = fromEmail === GITHUB_SENDER ? null : detectOtp(email);
+    // promoted senders also send sign-in codes (see pretriage.ts).
+    const otp = detectOtp(email);
     if (otp) {
       await this.markAsProcessed(email, {
         classification: "important",
@@ -272,31 +270,7 @@ export class TriageEngine {
       await this.profileManager.recordIncomingEmail(fromEmail);
     }
 
-    // GitHub PR threads are classified once: later notifications inherit the
-    // thread's verdict instead of drawing a fresh (and, per window 1, usually
-    // contradictory) one per message. Also saves the classifier call.
-    // Inherited rows carry the ORIGIN row's config hash — the verdict was
-    // produced by that policy, not the one running this poll.
-    let classification: ClassificationResult | null = null;
-    let rowConfigHash: string | null = configHash;
-    if (fromEmail === GITHUB_SENDER && email.threadId) {
-      const inherited = await this.store.getLatestThreadClassification(email.threadId);
-      if (inherited) {
-        classification = {
-          classification: inherited.classification as Classification,
-          confidence: inherited.confidence,
-          reasoning: "Thread continuation (classification inherited)",
-          contentSummary: email.preview ? email.preview.slice(0, 160) : "",
-          suggestedLabels: [],
-          contentFormat: inherited.contentFormat,
-        };
-        rowConfigHash = inherited.configHash;
-      }
-    }
-
-    if (!classification) {
-      classification = await this.classifier.classify(email, senderProfile, config);
-    }
+    const classification = await this.classifier.classify(email, senderProfile, config);
 
     // Apply labels
     const labelsApplied: string[] = [classification.classification];
@@ -356,7 +330,7 @@ export class TriageEngine {
       actionTaken,
       labelsApplied: labelsApplied.join(","),
       contentFormat: classification.contentFormat,
-      configHash: rowConfigHash,
+      configHash,
     });
 
     // Log

@@ -213,6 +213,23 @@ export async function initializeDatabase(client: Client): Promise<void> {
     // Column already exists, ignore error
   }
 
+  // Migration: the digest email's own Message-ID, so cleanup can find the
+  // delivered copy exactly. Delivery lag makes time-window search unreliable:
+  // 08:00 digests routinely land at 08:09.
+  try {
+    await client.execute("ALTER TABLE digests ADD COLUMN message_id TEXT");
+  } catch {
+    // Column already exists, ignore error
+  }
+
+  // Migration: the sent HTML body. `summary` holds only the plain-text body,
+  // which carries no tracked links, so link rendering was unauditable.
+  try {
+    await client.execute("ALTER TABLE digests ADD COLUMN html TEXT");
+  } catch {
+    // Column already exists, ignore error
+  }
+
   // Migration: observed_at = when we saw the change. `at` = when the action is
   // claimed to have happened. For watcher events the two are equal (JMAP's
   // change feed carries no per-change timestamp), which is itself the signal

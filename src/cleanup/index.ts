@@ -1,5 +1,5 @@
 import type { JMAPClient } from "../jmap/index.js";
-import type { Store } from "../db/index.js";
+import type { Store, DigestRecord } from "../db/index.js";
 import { LabelManager } from "../triage/labels.js";
 
 export interface CleanupResult {
@@ -32,6 +32,12 @@ export async function runCleanup(
   }
 
   if (digest.status === "cleaned") {
+    // A second click usually means the digest email is still in the inbox
+    // because the first archive attempt missed it — retry, it's idempotent.
+    const inbox = await jmap.findMailboxByRole("inbox");
+    if (inbox) {
+      await archiveDigestEmail(digest, jmap, inbox.id);
+    }
     return {
       success: true,
       archived: 0,
@@ -46,6 +52,10 @@ export async function runCleanup(
 
   if (emails.length === 0) {
     await store.markDigestCleaned(digest.id);
+    const inboxForDigest = await jmap.findMailboxByRole("inbox");
+    if (inboxForDigest) {
+      await archiveDigestEmail(digest, jmap, inboxForDigest.id);
+    }
     return {
       success: true,
       archived: 0,
@@ -144,26 +154,7 @@ export async function runCleanup(
   // Mark digest as cleaned
   await store.markDigestCleaned(digest.id);
 
-  // Archive the digest email itself
-  if (digest.sentAt) {
-    try {
-      const sentTime = new Date(digest.sentAt).getTime();
-      const digestEmailIds = await jmap.queryEmails(
-        {
-          text: "Email Digest",
-          after: new Date(sentTime - 60000).toISOString(),
-          before: new Date(sentTime + 60000).toISOString(),
-        },
-        { limit: 1 }
-      );
-
-      if (digestEmailIds.length > 0) {
-        await jmap.archiveEmail(digestEmailIds[0]);
-      }
-    } catch {
-      // Best effort - don't fail cleanup if digest archiving fails
-    }
-  }
+  await archiveDigestEmail(digest, jmap, inbox.id);
 
   return {
     success: true,
@@ -172,4 +163,50 @@ export async function runCleanup(
     deleted,
     alreadyCleaned: false,
   };
+}
+
+// Delivery lag: 08:00 digests routinely arrive at ~08:09, so the old
+// ±60s-of-sent_at text search silently missed them. Search a generous window
+// in the inbox and match on our own Message-ID when the digest has one.
+const DIGEST_ARRIVAL_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+async function archiveDigestEmail(
+  digest: DigestRecord,
+  jmap: JMAPClient,
+  inboxId: string
+): Promise<void> {
+  if (!digest.sentAt) return;
+
+  try {
+    const sentTime = new Date(digest.sentAt).getTime();
+    const candidateIds = await jmap.queryEmails(
+      {
+        inMailbox: inboxId,
+        subject: "Email Digest",
+        after: new Date(sentTime - 60_000).toISOString(),
+        before: new Date(sentTime + DIGEST_ARRIVAL_WINDOW_MS).toISOString(),
+      },
+      { limit: 10, sort: [{ property: "receivedAt", isAscending: true }] }
+    );
+    if (candidateIds.length === 0) return;
+
+    let targetId: string | undefined;
+    if (digest.messageId) {
+      const candidates = await jmap.getEmails(candidateIds, ["id", "messageId"]);
+      targetId = candidates.find((e) => e.messageId?.includes(digest.messageId!))?.id;
+    } else {
+      // Pre-Message-ID digests: the earliest arrival after send is this one.
+      // Digests are ≥9h apart, so the window never reaches the next one.
+      targetId = candidateIds[0];
+    }
+
+    if (targetId) {
+      await jmap.archiveEmail(targetId);
+    } else {
+      console.warn(`Cleanup: digest ${digest.id} email not found in inbox`);
+    }
+  } catch (err) {
+    // Best effort - don't fail cleanup if digest archiving fails
+    console.error(`Cleanup: failed to archive digest ${digest.id} email:`, err);
+  }
 }

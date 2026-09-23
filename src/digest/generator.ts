@@ -1,10 +1,10 @@
+import { randomUUID } from "crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { Store, ProcessedEmail } from "../db/index.js";
 import type { JMAPClient } from "../jmap/index.js";
 import { applySummaryStrategy, requiresEmailBody } from "./strategies.js";
 import type { ExtractedLink } from "./link-extractor.js";
 import { signActionToken } from "../signing.js";
-import { GITHUB_SENDER } from "../triage/pretriage.js";
 
 export interface DigestConfig {
   anthropicApiKey: string;
@@ -20,8 +20,6 @@ export interface DigestItem {
   subject: string;
   summary: string;
   links?: ExtractedLink[];
-  // Number of thread messages this row represents (>1 = collapsed thread)
-  threadCount?: number;
   // Email was routed to the inbox but keeps its digest row so the
   // rescue/delete signal survives — see docs/window-2-handoff.md Phase 1
   promoted?: boolean;
@@ -36,7 +34,6 @@ export interface DigestInclusion {
   emailId: string;
   strategy: string;
   promoted: boolean;
-  threadSize?: number;
 }
 
 export interface Digest {
@@ -85,33 +82,12 @@ export class DigestGenerator {
 
     console.log(`Generating digest for ${digestEmails.length} emails...`);
 
-    // Collapse GitHub PR notification threads to one row per thread (window 1:
-    // 14% of digest rows were repeats of a thread already shown). The latest
-    // message represents the thread; members stay associated with the digest.
-    const threadSizes = new Map<string, number>(); // representative id -> thread size
-    const collapsedEmails: ProcessedEmail[] = [];
-    const seenGithubThreads = new Map<string, ProcessedEmail>();
-
-    for (const email of digestEmails) {
-      if (email.fromEmail.toLowerCase() === GITHUB_SENDER && email.threadId) {
-        const existing = seenGithubThreads.get(email.threadId);
-        // getEmailsByDigestId orders by received_at DESC, so first seen = latest
-        if (existing) {
-          threadSizes.set(existing.id, (threadSizes.get(existing.id) ?? 1) + 1);
-          continue;
-        }
-        seenGithubThreads.set(email.threadId, email);
-        threadSizes.set(email.id, 1);
-      }
-      collapsedEmails.push(email);
-    }
-
     const promotedIds = new Set(
       digestEmails.filter((e) => e.actionTaken === "promoted").map((e) => e.id)
     );
 
     // Group emails by category/type
-    const grouped = this.groupEmails(collapsedEmails);
+    const grouped = this.groupEmails(digestEmails);
 
     // Generate summaries for each group
     const sections: DigestSection[] = [];
@@ -121,18 +97,6 @@ export class DigestGenerator {
 
       const items = await this.summarizeGroup(category, categoryEmails);
       for (const item of items) {
-        const size = threadSizes.get(item.emailId);
-        if (size && size > 1) {
-          item.threadCount = size;
-        }
-        // Inherited thread rows store internal reasoning as their fallback
-        // summary — never show that placeholder to the user
-        if (!item.summary || item.summary.startsWith("Thread continuation")) {
-          item.summary =
-            size && size > 1
-              ? `${size} notifications in this thread`
-              : "New activity in this thread";
-        }
         if (promotedIds.has(item.emailId)) {
           item.promoted = true;
         }
@@ -143,13 +107,10 @@ export class DigestGenerator {
       });
     }
 
-    const included: DigestInclusion[] = collapsedEmails.map((e) => ({
+    const included: DigestInclusion[] = digestEmails.map((e) => ({
       emailId: e.id,
       strategy: e.contentFormat,
       promoted: promotedIds.has(e.id),
-      ...((threadSizes.get(e.id) ?? 1) > 1
-        ? { threadSize: threadSizes.get(e.id) }
-        : {}),
     }));
 
     // Generate HTML and text bodies with cleanup link
@@ -291,10 +252,9 @@ export class DigestGenerator {
     return `${this.config.baseUrl}/r?id=${encodeURIComponent(emailId)}&a=${action}&u=${encodeURIComponent(url)}&t=${token}`;
   }
 
-  private actionUrl(emailId: string, op: "delete" | "inbox", scope: "" | "thread"): string {
-    const token = signActionToken(["email-action", emailId, op, scope]);
-    const scopeParam = scope ? `&scope=${scope}` : "";
-    return `${this.config.baseUrl}/email-action?id=${encodeURIComponent(emailId)}&op=${op}${scopeParam}&t=${token}`;
+  private actionUrl(emailId: string, op: "delete" | "inbox"): string {
+    const token = signActionToken(["email-action", emailId, op, ""]);
+    return `${this.config.baseUrl}/email-action?id=${encodeURIComponent(emailId)}&op=${op}&t=${token}`;
   }
 
   private escapeHtml(text: string): string {
@@ -320,26 +280,21 @@ export class DigestGenerator {
               .map(
                 (item) => {
                   const fastmailUrl = `https://app.fastmail.com/mail/Inbox/${item.threadId}.${item.emailId}`;
-                  const isThread = (item.threadCount ?? 1) > 1;
-                  const deleteLabel = isThread ? `[delete thread]` : `[delete]`;
                   const inboxLink = item.promoted
                     ? ""
-                    : `<a href="${this.actionUrl(item.emailId, "inbox", "")}" style="color: #999; text-decoration: none; margin-left: 8px;">[inbox]</a>`;
+                    : `<a href="${this.actionUrl(item.emailId, "inbox")}" style="color: #999; text-decoration: none; margin-left: 8px;">[inbox]</a>`;
                   const actionLinks = baseUrl ? `
                 <div style="margin-top: 6px; font-size: 12px;">
-                  <a href="${this.actionUrl(item.emailId, "delete", isThread ? "thread" : "")}" style="color: #999; text-decoration: none;">${deleteLabel}</a>
+                  <a href="${this.actionUrl(item.emailId, "delete")}" style="color: #999; text-decoration: none;">[delete]</a>
                   ${inboxLink}
                 </div>` : "";
-                  const threadBadge = isThread
-                    ? ` <span style="color: #666; font-weight: 400; font-size: 13px;">(${item.threadCount} messages)</span>`
-                    : "";
                   const promotedBadge = item.promoted
                     ? `<div style="margin-top: 4px;"><span style="font-size: 11px; color: #0a7d33; background: #e6f6ec; padding: 2px 8px; border-radius: 10px;">already in your inbox</span></div>`
                     : "";
                   return `
               <li style="margin-bottom: 12px; padding: 12px; background: #f9f9f9; border-radius: 8px;">
                 <div style="font-weight: 600;">
-                  <a href="${this.trackUrl(item.emailId, fastmailUrl, "open-thread")}" style="color: #333; text-decoration: none;">${this.escapeHtml(item.subject)}</a>${threadBadge}
+                  <a href="${this.trackUrl(item.emailId, fastmailUrl, "open-thread")}" style="color: #333; text-decoration: none;">${this.escapeHtml(item.subject)}</a>
                 </div>
                 ${promotedBadge}
                 <div style="font-size: 13px; color: #666; margin-top: 4px;">From: ${this.escapeHtml(item.from)}</div>
@@ -401,10 +356,8 @@ export class DigestGenerator {
           section.items
             .map((item) => {
               const fastmailUrl = `https://app.fastmail.com/mail/Inbox/${item.threadId}.${item.emailId}`;
-              const isThread = (item.threadCount ?? 1) > 1;
-              const subjectSuffix = isThread ? ` (${item.threadCount} messages)` : "";
               const promotedNote = item.promoted ? "\n  [already in your inbox]" : "";
-              let text = `* ${item.subject}${subjectSuffix}${promotedNote}\n  From: ${item.from}\n  ${item.summary}\n  View: ${fastmailUrl}`;
+              let text = `* ${item.subject}${promotedNote}\n  From: ${item.from}\n  ${item.summary}\n  View: ${fastmailUrl}`;
               if (item.links && item.links.length > 0) {
                 text += "\n  Links:";
                 for (const link of item.links) {
@@ -415,9 +368,9 @@ export class DigestGenerator {
                 }
               }
               if (baseUrl) {
-                text += `\n  Actions: [delete${isThread ? " thread" : ""}] ${this.actionUrl(item.emailId, "delete", isThread ? "thread" : "")}`;
+                text += `\n  Actions: [delete] ${this.actionUrl(item.emailId, "delete")}`;
                 if (!item.promoted) {
-                  text += `\n           [inbox] ${this.actionUrl(item.emailId, "inbox", "")}`;
+                  text += `\n           [inbox] ${this.actionUrl(item.emailId, "inbox")}`;
                 }
               }
               return text;
@@ -445,17 +398,29 @@ Generated by Fastermail${this.config.instanceId ? ` | Instance: ${this.config.in
   }
 
   async sendDigest(digest: Digest): Promise<void> {
+    // Our own Message-ID survives delivery, so cleanup can find the inbox copy
+    // exactly instead of guessing from send time (delivery can lag ~10 min).
+    const domain = this.config.userEmail.split("@")[1] ?? "fastermail.local";
+    const messageId = `digest-${digest.id}-${randomUUID()}@${domain}`;
+
     const draftId = await this.jmap.createDraft({
       to: [{ email: this.config.userEmail }],
       subject: `Email Digest - ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`,
       textBody: digest.textBody,
       htmlBody: digest.htmlBody,
+      messageId,
     });
 
     await this.jmap.sendEmail(draftId);
 
     // Mark current digest as sent and create new pending digest for future emails
-    await this.store.markDigestSent(digest.id, digest.totalEmails, digest.textBody);
+    await this.store.markDigestSent(
+      digest.id,
+      digest.totalEmails,
+      digest.textBody,
+      digest.htmlBody,
+      messageId
+    );
     const nextPending = await this.store.createPendingDigest();
 
     // Emails triaged while this digest was rendering/sending carry its id but
@@ -486,7 +451,6 @@ Generated by Fastermail${this.config.instanceId ? ` | Instance: ${this.config.in
             digest_id: digest.id,
             strategy: row.strategy,
             ...(row.promoted ? { promoted: true } : {}),
-            ...(row.threadSize ? { thread_size: row.threadSize } : {}),
           },
         });
       }

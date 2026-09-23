@@ -93,6 +93,7 @@ export interface DigestRecord {
   cleanedAt: string | null;
   emailCount: number;
   summary: string | null;
+  messageId: string | null;
 }
 
 export interface Correction {
@@ -373,6 +374,7 @@ export class Store {
         cleanedAt: row.cleaned_at as string | null,
         emailCount: row.email_count as number,
         summary: row.summary as string | null,
+        messageId: (row.message_id as string | null) ?? null,
       };
     }
 
@@ -398,20 +400,24 @@ export class Store {
       cleanedAt: null,
       emailCount: 0,
       summary: null,
+      messageId: null,
     };
   }
 
   async markDigestSent(
     digestId: number,
     emailCount: number,
-    summary: string
+    summary: string,
+    html: string | null = null,
+    messageId: string | null = null
   ): Promise<void> {
     const now = new Date().toISOString();
     await this.db.execute({
       sql: `UPDATE digests
-            SET status = 'sent', generated_at = ?, sent_at = ?, email_count = ?, summary = ?
+            SET status = 'sent', generated_at = ?, sent_at = ?, email_count = ?, summary = ?,
+                html = ?, message_id = ?
             WHERE id = ?`,
-      args: [now, now, emailCount, summary, digestId],
+      args: [now, now, emailCount, summary, html, messageId, digestId],
     });
   }
 
@@ -433,6 +439,7 @@ export class Store {
       cleanedAt: row.cleaned_at as string | null,
       emailCount: row.email_count as number,
       summary: row.summary as string | null,
+      messageId: (row.message_id as string | null) ?? null,
     };
   }
 
@@ -469,6 +476,7 @@ export class Store {
       cleanedAt: row.cleaned_at as string | null,
       emailCount: row.email_count as number,
       summary: row.summary as string | null,
+      messageId: (row.message_id as string | null) ?? null,
     };
   }
 
@@ -599,40 +607,7 @@ export class Store {
     });
   }
 
-  async getProcessedEmailsByThreadId(threadId: string): Promise<ProcessedEmail[]> {
-    const result = await this.db.execute({
-      sql: `SELECT * FROM processed_emails WHERE thread_id = ? ORDER BY received_at DESC`,
-      args: [threadId],
-    });
 
-    return result.rows.map((row) => this.mapProcessedEmail(row));
-  }
-
-  /**
-   * Most recent real classification in a thread, for thread-level consistency.
-   * Excludes 'skipped' rows and the legacy phantom 'Already labeled' rows.
-   */
-  async getLatestThreadClassification(
-    threadId: string
-  ): Promise<Pick<ProcessedEmail, "classification" | "confidence" | "contentFormat" | "configHash"> | null> {
-    const result = await this.db.execute({
-      sql: `SELECT classification, confidence, content_format, config_hash FROM processed_emails
-            WHERE thread_id = ?
-              AND classification != 'skipped'
-              AND NOT (confidence = 1.0 AND reasoning = 'Already labeled')
-            ORDER BY received_at DESC LIMIT 1`,
-      args: [threadId],
-    });
-
-    if (result.rows.length === 0) return null;
-    const row = result.rows[0];
-    return {
-      classification: row.classification as string,
-      confidence: row.confidence as number,
-      contentFormat: (row.content_format as ContentFormat) || "standard",
-      configHash: (row.config_hash as string | null) ?? null,
-    };
-  }
 
   /**
    * Move emails that were assigned to a digest but not rendered in it over to

@@ -610,6 +610,7 @@ export class JMAPClient {
     htmlBody?: string;
     inReplyTo?: string;
     references?: string[];
+    messageId?: string;
   }): Promise<string> {
     const drafts = await this.findMailboxByRole("drafts");
     if (!drafts) {
@@ -641,6 +642,7 @@ export class JMAPClient {
               subject: email.subject,
               inReplyTo: email.inReplyTo ? [email.inReplyTo] : null,
               references: email.references ?? null,
+              ...(email.messageId ? { messageId: [email.messageId] } : {}),
               bodyStructure:
                 bodyParts.length > 1
                   ? {
