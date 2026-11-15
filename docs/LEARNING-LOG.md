@@ -160,3 +160,92 @@ Why: at ~13 emails/day no non-allowlisted sender reaches n≥8 in a fortnight. C
 Kill: promote when a sender reaches n≥8 **cumulative** with rescue rate ≥50% and at least one rescue in two different windows; still at most one promotion per window (ratchet guard). Drop a candidate after four windows without reaching n≥8.
 Shipped: not shipped (deliberately held).
 Verdict: —
+
+---
+
+**Window 4 analysed: 2026-09-23T17:00Z → 2026-11-15T11:30Z (52.7 days), commit 3990290 deployed.**
+Scope note: the window starts at the **deploy**, pinned by the first digest carrying `html`/`message_id`
+(#551, 17:00Z); `config_hash` did not move (one hash, `2a1cb3dcb69d`, 0 corrections), and the last
+`ua`-less click was 08:40Z that morning. The window is ~3.8 fortnights because the 2026-10-01 run correctly
+skipped (8 days), the 10-15 run never fired, and the 11-01 run died when the machine slept, before it
+analysed anything — a failed run leaves no ledger trace, so gaps are silent. 674 triaged (+102 `skipped`),
+252 senders, 3,337 events (1,303 user), 101 digests. Includes a trip (Taiwan, 10-06→10-10) and two bulk
+sweeps (10-17: 137 digest deletes; 11-13: 66) — 203 of 290 deletes on two days.
+Instrument verdict: **trustworthy.** 0 `watcher_reset`, no zero-`fastermail` days (54/54), no phantom rows.
+Batch notes all hold: 509 clicks, 0 same-action/email/digest pairs within 60s, all carry `ua`;
+first-observation `seen` present (26); `html`/`message_id` on 101/101 digests; 94 cleaned digests, 0 with
+the digest email in the inbox (Fastmail search: only #648–651 there, all uncleaned); repeat `cleanup`
+clicks on 4 digests, all within 37 min — the hours-apart retry symptom is gone.
+New defects:
+- D1: 58 of 389 reads (15%) on window emails are `source='fastermail'`, though FasterMail never sets `$seen`
+  (`markAsRead` has no callers). `SelfActionRegistry` attributes every diff for 180s after a FasterMail
+  touch (42 of 58 sit beside a FasterMail archive/trash move). Event read rate is 49% vs snapshot 58%;
+  user + fastermail-attributed `seen` = snapshot exactly, per class.
+- D2: dedupe suppressions are only `console.log`ged — the click-inflation kill criterion is unmeasurable.
+- D3: snapshot read rates are cumulative-to-date. w3 `fyi` was 6/37 = 16% at the spot check and is 10/38 =
+  26% today. Cross-window snapshot comparisons are age-confounded; prefer event-based read-within-7d.
+- D4 (minor): 9 cleaned digest emails sit in Archive and Trash simultaneously. Harmless.
+
+**Verdicts carried from window 4:**
+- Essay promotion: **HOLDING (moderate confidence), criterion mis-specified.** 75 promoted, 58 read (77%
+  snapshot); marker count equals promoted count in all 101 digests — measurement channel intact. Deletes on
+  promoted digest rows rose 0 (w2), 0 (w3) → 22: stratechery 18/42 (43%), 70s-sci-fi-art 2/15, theleverage
+  2/9, readwise 0/9. 10 of 22 were read first ("done", not "no"); of stratechery's 10 unread deletes, 9 came
+  in the 10-17 backlog sweep of consecutive 10-05→10-15 issues. No sender at ~50%. See restated kill below.
+- OTP: **WORKED; destructive arm executed for the first time, precision held.** 18 detected, 18/18 genuine
+  (incl. AngelList sign-in link, Bark magic link — new-pattern-only), 0 digested. `otp-expired` = 2, both
+  unread American Express SafeKey transaction codes (2026-11-12, 11-13), trashed ~2h01m after arrival,
+  confirmed in Trash. `otp-kept` 16/18 = 89% (old line mis-specified, as recorded). 2 genuine codes slipped
+  into digests: GetYourGuide "821174 is your 6-digit code", CBP/ESTA "Validate Email Address with 4 Digit
+  Code" — recall ~18/20. Security notices ("amazon.co.uk: Sign-in", verified as an alert) correctly ignored.
+- OTP recall (w2 hypothesis): **WORKED** — recall ~90%, 0 false positives on either arm.
+- Event-log read undercount: **WORKED.** First-observation reads 21/389 = 5.4% (≥5% → keep). Capture
+  converges; the remaining event/snapshot gap is D1 attribution, not capture.
+- Click inflation / dedupe: **CANNOT TELL.** 8 UAs, all human Chrome (Android 338 clicks, macOS 171), no
+  scanner UAs — points to client-side repeats — but suppressions are not persisted (D2). Keep the dedupe.
+- `open-link`: **KILL MET — retire the signal.** 323 tracked `open-link` URLs rendered across 41
+  `link_collection` rows (27 promoted, 14 not); 0 clicks, while `open-thread` drew 83 from the same renderer.
+  Real preference. Leave links rendered.
+- `fyi`: **COHERENT, not a dumping ground.** 129 rows, 58 senders, 129 distinct reasonings (calendar/order
+  confirmations, ToS notices; `hello@cal.com` 26). Snapshot 37% (32% excl. 17 promoted essays), event 30%.
+  Re-measured today w1/w2/w3 = 41/37/26% — the 16→38→16 swing was mostly snapshot age (D3).
+- Flag clear-rate (restated): **DROP (judgment).** Pooled w1–4: 37 clears / 228 FasterMail flags = 16%
+  (<25%). One sender ≥4 clears — `diffy@getdiffer.com` 5, all in one 2026-08-05 session, silent since
+  09-02 — so the strict criterion is not met, but on a single burst.
+- Promotion candidates (cumulative): **CRITERION MET for `info@betaworks.com`** — 12 rescues / 14 (86%),
+  rescues in all four windows. `msemoneytips@email.moneysavingexpert.com` also meets it (8/14, 57%, four
+  windows) — held by the one-per-window guard. `notboring` 5/23 (22%), `piratewires+the-industry` 2/16:
+  below rate. `support@missionworkshop.com` 10/19 excluded (rescues are one live order thread, not essays).
+- Pathology check: control (non-allowlisted article/link_collection) rescues w1 4/16, w2 7/14, w3 14/24,
+  w4 19/53 (36%) — no collapse. Promoting betaworks moves 6 of 19 out (→ 13/47 = 28%); a drop that size
+  next window is mechanical.
+
+**Promote `info@betaworks.com` (weekly "Bytes") to the allowlist.**
+Why: 12 rescues from 14 emails since 2026-08-05 (86%), every rescue an `inbox` click, in all four windows; clears n≥8 cumulative, ≥50%, two-window bar. The only promotion this window.
+Kill: unread digest-deletes ≥50% over n≥5 promoted rows → demote. No other promotion in the window it ships.
+Shipped: not shipped (Noam to decide).
+Verdict: —
+
+**Restated: essay demotion counts unread deletes, not all deletes (replaces "deletes ~50%").**
+Why: 22 deletes on promoted rows in w4; 10 came after a read — delete is the "done" gesture. Stratechery raw 18/42 (43%) vs unread 10/42 (24%), 9 of those in one sweep.
+Kill: demote a sender when unread digest-deletes reach ≥50% of its promoted rows, n≥8 cumulative, counting one sweep day as one decision.
+Shipped: not shipped (analysis rule).
+Verdict: —
+
+**Sweep days are a separate behaviour from per-item decisions.**
+Why: 203 of 290 w4 digest deletes fell on two days (10-17: 137 after the Taiwan backlog; 11-13: 66). Sweeps dominate per-sender delete tallies.
+Kill: if excluding days with ≥30 digest deletes changes no sender-level verdict across two windows, stop separating them.
+Shipped: not shipped (analysis rule).
+Verdict: —
+
+**OTP: also match "N-digit code" and "Validate … Code".**
+Why: 2 genuine codes missed and digested in w4 (GetYourGuide "821174 is your 6-digit code", ESTA "Validate Email Address with 4 Digit Code"). n=2 — judgment.
+Kill: before shipping, replay all stored subjects and require 0 new non-code hits; after, revert on any non-code `otp-expired`.
+Shipped: not shipped (hypothesis only).
+Verdict: —
+
+**Never self-attribute `seen`; persist dedupe suppressions (fixes D1, D2).**
+Why: 58 of 389 w4 reads (15%) logged as `fastermail` although FasterMail never writes `$seen`; click-dedupe suppressions exist only in console logs.
+Kill: after the fix, any `fastermail`-sourced `seen` means the registry is misattributing something else — investigate, don't revert. If suppressions stay ~0 for a window with human-only UAs, drop the dedupe.
+Shipped: not shipped (hypothesis only).
+Verdict: —
