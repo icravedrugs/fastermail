@@ -249,3 +249,90 @@ Why: 58 of 389 w4 reads (15%) logged as `fastermail` although FasterMail never w
 Kill: after the fix, any `fastermail`-sourced `seen` means the registry is misattributing something else — investigate, don't revert. If suppressions stay ~0 for a window with human-only UAs, drop the dedupe.
 Shipped: not shipped (hypothesis only).
 Verdict: —
+
+---
+
+**Window 5 analysed: 2026-11-15T11:30Z → 2026-12-01T19:25Z (16.3 days), commit 3990290 still deployed.**
+Scope note: no batch shipped since window 4, so the window starts at window 4's end and measures the same
+system. 228 triaged (+33 `skipped`), 116 senders, 1,255 events (521 user), 33 digests. 178 of 206 digest clicks
+fall in one session (11-30 23:39Z → 12-01 00:57Z) that cleared 34 digests (#649–682), so per-sender click tallies
+are effectively one decision. Mail was still being read before it: 25 of 31 digests opened, important mail 49/64
+read within 24h. The day's 14:01 run died mid-analysis and shows as "succeeded"; this run replaced it.
+Instrument verdict: **trustworthy for capture, weaker on attribution.** 0 `watcher_reset`, 17/17 days with
+`fastermail` events (min 10), one hash (`2a1cb3dcb69d`), 0 corrections, 0 phantom rows. 206 clicks, 0 repeats within
+60s, all carry `ua`; first-observation `seen` 10; `html`/`message_id` 33/33; 224 `digest_included` = 224 digest rows;
+37 digests cleaned, none in the inbox (Fastmail search); one repeat `cleanup` (#680, 3 min apart).
+Defects:
+- D1 (wider): 24 of 147 reads (16%) still `fastermail`; user + fastermail = snapshot exactly (147 = 147). Also 13
+  user inbox exits (12 archive, 1 Bills) and 4 flag clears logged as `fastermail`, all where cleanup's label removal
+  or another FasterMail touch merged with the user's action inside one poll.
+- D2 unchanged: dedupe suppressions not persisted.
+- D5: `otp-expired` is also written when the mail no longer exists (`engine.ts:430`), so a user's own permanent
+  delete would count as auto-trash. No case so far.
+- D6: bucketing sweeps by UTC day splits one session (12 deletes before midnight, 120 after, 9 from a separate
+  evening visit). Use a session: ≥30 deletes with no gap over 30 min.
+- D7: a failed run can report "succeeded" and leaves no ledger trace.
+
+**Verdicts carried from window 5:**
+- Essay promotion: **HOLDING on disposition (moderate), NOT SHOWN on reading (low).** 21 promoted (stratechery 10,
+  70s-sci-fi-art 5, theleverage 3, readwise 3); 22 markers = 22 promoted rows, 0 digests mismatched — channel intact.
+  21/21 read, but 13 within 90s of their own digest's cleanup (w2–w4: 1/27, 1/23, 7/75). 0 deletes on this window's
+  promoted rows (1 click on an older stratechery row). Before the session 5/20 promoted were read vs 21/103
+  unpromoted fyi/low-priority (p≈0.76). In the session: 1/22 promoted deleted vs 79/107 unpromoted fyi/low-priority.
+- Essay demotion (unread deletes, restated): **not triggered.** Cumulative stratechery 11/74 (15%),
+  70s-sci-fi-art 1/30, theleverage 1/24, readwise 0/18.
+- OTP: **MADE WORSE by one pattern.** 7 detected, 6 genuine (PayPal, Dropbox, Patreon, Instacart, Robinhood ×2).
+  The non-code is LinkedIn "please verify your new device": no code, no link, a sign-in alert. Bodies of 4 such mails
+  read (08-13, 08-27, 09-12, 12-01), all identical. **Revert recommendation for that pattern.** No harm: opened in
+  8 min, `otp-kept`. `otp-expired` has executed twice ever (both w4 Amex); 0 here. Earlier audits were mostly
+  subject-only, so "18/18" and "8/8" are subject-level claims.
+- OTP recall: **SLIPPING.** 2 genuine codes digested — Airalo "Confirm your Airalo login", "amazon.com: Sign-in
+  attempt" (code in body). 6/8 here; w4+w5 24/28 (86%). Correction: the w2 and w3 LinkedIn "misses" were not codes.
+  A Deliveroo code went to Spam before triage (not counted).
+- OTP "N-digit code" pattern: **CANNOT TELL** — no exposure. Wildcard replay over 7,630 subjects: 2 hits, both the known
+  genuine misses; the final regex needs its own replay.
+- Promote `info@betaworks.com`: **case stronger, still not shipped.** 1 email, 1 rescue; cumulative 13/15 (87%), all
+  five windows, 0 deletes. Remains the only promotion recommended.
+- Promotion candidates: `msemoneytips` 8/15 (53%) meets the number but all 8 are `open-thread`, 0 `inbox`, and 7/15
+  emails deleted — hold, judgment. `notboring` 5/25 (20%) — **drop**. outsideshot 3/6, contrary 3/3, yogamaya 4/6: n<8.
+- Pathology check: control rescues 3/15 (20%) vs w4 19/53 (36%), p≈0.35 — cannot tell. Nothing was promoted, so the
+  numerator did not move out of the pool; 14 of 15 were first handled in the session or not at all.
+- Sweeps separate: **keep, 1 of 2 windows.** Excluding the session changes no sender-level verdict, but it does change
+  the promotion reading verdict.
+- Click inflation / dedupe: **CANNOT TELL** (D2). 3 UAs, all human Chrome (macOS 199, Android 7).
+- `open-link`: **stays retired.** 86 URLs rendered over 11 `link_collection` rows, 0 clicks (w4+w5: 409 / 52 / 0).
+- Event-log read undercount: **WORKED** — first-observation 10/147 = 6.8% (≥5%, keep).
+- D1/D2 fix: **not shipped, defect persists.** Flag clear-rate: stays dropped (pooled w1–5 47/279 = 17%).
+- `fyi`: **COHERENT** — 40 rows, 25 senders, 40 distinct reasonings. Snapshot 19/40 (48%), 13/34 (38%) excl. promoted.
+  Read events within 7d, w1–w5: fyi 32/37/18/33/43%, low-priority 38/41/46/31/23%, important 87/82/90/89/86%,
+  needs-reply 95/91/91/87/100%. Window 5's newest mail has had under 7 days.
+
+**Remove "verify your new device" from the OTP patterns.**
+Why: 1 live match, 0 codes; 4 of 4 bodies read are sign-in alerts. Unread for 2h, it would skip the digest and be trashed.
+Kill: reinstate only if a body check finds a real code or sign-in link in that mail.
+Shipped: not shipped (Noam to decide; recorded revert trigger met).
+Verdict: —
+
+**Auto-trash an OTP only when the body holds a code or sign-in link.**
+Why: subjects are exhausted — "amazon.com: Sign-in attempt" holds a code, "amazon.co.uk: Sign-in" does not; "Confirm your Airalo login" never says so. Broadening by subject catches more alerts (n=1 non-code, 2 misses — judgment).
+Kill: before shipping, check the bodies of the other 34 live detections and drop if the gate rejects more than 2 genuine ones; after, revert on any non-code `otp-expired`.
+Shipped: not shipped (hypothesis only).
+Verdict: —
+
+**Measure promoted reads that precede the digest's cleanup (replaces raw read rate).**
+Why: 13/21 promoted reads within 90s of their own digest's cleanup; read within 24h by window w2–w5 15/27, 15/23, 24/75, 9/21.
+Kill: if promoted beats unpromoted fyi/low-priority by ≥20 points on pre-cleanup reads with n≥20 each in a later window, restore the claim that promotion gets essays read sooner.
+Shipped: not shipped (analysis rule).
+Verdict: —
+
+**Staying in the inbox is the positive signal for promoted mail.**
+Why: session deletes 1/22 promoted vs 79/107 unpromoted fyi/low-priority. Still in inbox: 70s-sci-fi-art 13/30, theleverage 4/24, stratechery 3/74, readwise 0/18. Judgment — kept and forgotten look identical.
+Kill: if the 70s-sci-fi-art pile passes 20 with none archived in a window, call it backlog and stop counting it.
+Shipped: not shipped (analysis rule).
+Verdict: —
+
+**The digest is read daily and cleared in bulk; a single "clear everything outstanding" page would fit.**
+Why: 29/33 digests opened within 24h, all 33 cleared in 2 sessions, median lag 7.3 days (w4 1.9). Session deletes a median 3.6s apart.
+Kill: drop if median clear lag is under 2 days in either of the next two windows (late w4 was 1.0, so this may be travel).
+Shipped: not shipped (hypothesis only).
+Verdict: —
