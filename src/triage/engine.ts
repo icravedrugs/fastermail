@@ -8,7 +8,11 @@ import {
   type ContentFormat,
 } from "./classifier.js";
 import { LabelManager } from "./labels.js";
-import { buildConfigFromStore, computeConfigHash } from "./rules.js";
+import {
+  buildConfigFromStore,
+  computeConfigHash,
+  loadKeepInInboxSenders,
+} from "./rules.js";
 import { detectOtp, PROMOTED_SENDERS, OTP_TTL_MS } from "./pretriage.js";
 import { CorrectionProcessor } from "./corrections.js";
 
@@ -35,6 +39,7 @@ export type TriageAction =
   | "archived"
   | "kept"
   | "promoted"
+  | "pinned"
   | "otp-bypass";
 
 export interface TriageResult {
@@ -209,13 +214,19 @@ export class TriageEngine {
     // policy classified which rows.
     const classifierConfig = await buildConfigFromStore(this.store);
     const configHash = computeConfigHash(classifierConfig);
+    const keepInInbox = await loadKeepInInboxSenders(this.store);
 
     // Process each email
     const results: TriageResult[] = [];
 
     for (const email of emailsToProcess) {
       try {
-        const result = await this.processEmail(email, classifierConfig, configHash);
+        const result = await this.processEmail(
+          email,
+          classifierConfig,
+          configHash,
+          keepInInbox
+        );
         results.push(result);
       } catch (error) {
         console.error(`Failed to process email ${email.id}:`, error);
@@ -229,15 +240,22 @@ export class TriageEngine {
   private async processEmail(
     email: Email,
     config: ClassifierConfig,
-    configHash: string
+    configHash: string,
+    keepInInbox: Set<string>
   ): Promise<TriageResult> {
     const fromEmail = email.from?.[0]?.email?.toLowerCase();
+
+    // User-pinned senders (user_config "keepInInboxSenders") never leave the
+    // inbox. Checked before OTP detection on purpose: OTP mail is auto-trashed
+    // when unread after 2h, and a subject-only match must never do that to a
+    // pinned sender's mail.
+    const pinned = fromEmail !== undefined && keepInInbox.has(fromEmail);
 
     // Deterministic pre-triage: one-time codes bypass everything. They stay
     // in the inbox untouched (no label, no flag, no digest) and are trashed
     // by expireOtps() once stale. Must run before sender promotion — some
     // promoted senders also send sign-in codes (see pretriage.ts).
-    const otp = detectOtp(email);
+    const otp = pinned ? null : detectOtp(email);
     if (otp) {
       await this.markAsProcessed(email, {
         classification: "important",
@@ -289,6 +307,7 @@ export class TriageEngine {
     // Important and needs-reply emails stay in inbox for visibility
     if (this.inboxId &&
         !promoted &&
+        !pinned &&
         classification.classification !== "important" &&
         classification.classification !== "needs-reply") {
       await this.jmap.removeEmailFromMailbox(email.id, this.inboxId);
@@ -309,9 +328,13 @@ export class TriageEngine {
     }
 
     // Determine action
-    let actionTaken: TriageAction = promoted ? "promoted" : "labeled";
+    let actionTaken: TriageAction = pinned
+      ? "pinned"
+      : promoted
+        ? "promoted"
+        : "labeled";
 
-    if (this.config.mode === "triage" && !promoted) {
+    if (this.config.mode === "triage" && !promoted && !pinned) {
       // In triage mode, archive low-priority emails
       if (classification.classification === "low-priority" && this.archiveId) {
         await this.jmap.archiveEmail(email.id);

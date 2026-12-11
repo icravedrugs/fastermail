@@ -32,6 +32,25 @@ export async function buildConfigFromStore(store: Store): Promise<ClassifierConf
   };
 }
 
+/** user_config key holding senders whose mail must never leave the inbox. */
+export const KEEP_IN_INBOX_CONFIG_KEY = "keepInInboxSenders";
+
+/**
+ * Senders the user wants kept in the inbox no matter how they classify.
+ * Stored in user_config rather than in code because the repository is
+ * public and these are personal addresses. Deliberately NOT part of the
+ * classifier config: routing only, so the config hash does not move.
+ */
+export async function loadKeepInInboxSenders(store: Store): Promise<Set<string>> {
+  const senders = await store.getConfig<string[]>(KEEP_IN_INBOX_CONFIG_KEY, []);
+  return new Set(
+    (Array.isArray(senders) ? senders : [])
+      .filter((s): s is string => typeof s === "string")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
 /**
  * Fingerprint of the assembled classifier config, stored on every
  * processed_emails row. The config mutates whenever a correction lands

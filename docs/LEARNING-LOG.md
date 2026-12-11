@@ -336,3 +336,16 @@ Why: 29/33 digests opened within 24h, all 33 cleared in 2 sessions, median lag 7
 Kill: drop if median clear lag is under 2 days in either of the next two windows (late w4 was 1.0, so this may be travel).
 Shipped: not shipped (hypothesis only).
 Verdict: —
+
+---
+
+**Batch shipped: 2026-12-11, commits db86f50 + the keep-in-inbox commit after it** — window 6 starts at deploy.
+Instrument notes for anyone reading pre/post data:
+- OTP: "verify your new device" no longer matches (window-5 revert). LinkedIn new-device alerts now go through
+  normal triage and the digest; expect `otp-*` counts to drop by about one a month.
+- New routing rule, not a hypothesis: senders listed in `user_config.keepInInboxSenders` (personal addresses,
+  kept out of this public repo) are never removed from the inbox and skip OTP detection, so they can never be
+  auto-trashed. The classifier still runs, labels and flags as before, and the digest row stays. Their rows carry
+  `action_taken='pinned'`. Exclude `pinned` from promotion and control-population stats, and from any
+  inbox-placement read-rate comparison. The list is read every poll, so editing it needs no deploy and does not move
+  `config_hash`.
