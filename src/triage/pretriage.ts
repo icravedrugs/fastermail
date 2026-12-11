@@ -36,12 +36,14 @@ export interface OtpDetection {
 const OTP_QUALIFIER =
   /\b(verification|verify|one[- ]?time|sign[- ]?in|log[- ]?in|2fa|authentication|passcode|otp)\b[\w\s.,'-]{0,30}\b(pass)?code\b/i;
 const OTP_CODE_LITERAL = /\b(pass)?code:?\s*\d{4,8}\b/i;
-// Window-2 misses with no "code" token: "Here's your Reddit login link",
-// "Noam, please verify your new device" (LinkedIn, missed in windows 2 and 3).
+// Window-2 miss with no "code" token: "Here's your Reddit login link".
 // Deliberately narrow — "Login from a new device" (PayPal) is a security
-// alert the user should see, and must not match.
+// alert the user should see, and must not match. LinkedIn's "Noam, please
+// verify your new device" was matched here from the window-3 batch until
+// window 5, when its body proved to be a sign-in alert with no code or link
+// (4 of 4 bodies read): it must reach the user, never be auto-trashed.
 const OTP_AUTH_LINK =
-  /\byour\s+(\w+\s+)?(log[- ]?in|sign[- ]?in|magic)\s+link\b|\bverify\s+your\s+new\s+device\b/i;
+  /\byour\s+(\w+\s+)?(log[- ]?in|sign[- ]?in|magic)\s+link\b/i;
 
 /**
  * Detect one-time-code emails from the subject line alone. Returns null for
